@@ -31,32 +31,43 @@ def format_date_strict(timestamp):
     else:
         return dt.strftime("%b %d  %Y").rjust(12)
 
+def _notmuch_stderr_to_msg(stderr: str) -> str:
+    if not stderr or not stderr.strip():
+        return "notmuch returned a non-zero exit status with no error output"
+    first_line = stderr.strip().splitlines()[0]
+    low = stderr.lower()
+    if "no database" in low or "database not found" in low:
+        return "notmuch database not found — run ./init.sh"
+    if "database needs upgrade" in low:
+        return "notmuch database needs upgrade — run: notmuch upgrade"
+    return f"notmuch error: {first_line}"
+
 def run_search(query, limit):
     try:
-        fetch_limit = limit 
+        fetch_limit = limit
         cmd = [
-            "notmuch", "search", 
-            "--format=json", 
-            "--sort=newest-first", 
-            f"--limit={fetch_limit}", 
+            "notmuch", "search",
+            "--format=json",
+            "--sort=newest-first",
+            f"--limit={fetch_limit}",
             query
         ]
         result = subprocess.run(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True
         )
         data = json.loads(result.stdout)
-        
+
         normal_results = []
         future_results = []
         now_ts = datetime.now().timestamp()
-        future_threshold = now_ts + 86400 
+        future_threshold = now_ts + 86400
 
         for item in data:
             authors = item.get("authors", "???")
             subject = item.get("subject", "???")
             tags = item.get("tags", [])
             ts = item.get("timestamp", 0)
-            
+
             # Simple subject cleanup
             if tags:
                 tag_str = f"({', '.join(tags)})"
@@ -71,15 +82,19 @@ def run_search(query, limit):
                 "date_fmt": format_date_strict(ts),
                 "timestamp": ts
             }
-            
+
             if ts > future_threshold:
                 future_results.append(row)
             else:
                 normal_results.append(row)
-        
+
         return normal_results + future_results
+    except subprocess.CalledProcessError as e:
+        return _notmuch_stderr_to_msg(e.stderr)
+    except FileNotFoundError:
+        return "notmuch not found — install it with: sudo apt install notmuch"
     except Exception as e:
-        return str(e)
+        return f"Unexpected error: {e}"
 
 def draw_loading(stdscr, query):
     stdscr.clear()
@@ -168,6 +183,24 @@ def prompt_search(stdscr):
         curses.noecho()
         curses.curs_set(0)
 
+def draw_error(stdscr, message):
+    stdscr.clear()
+    max_y, max_x = stdscr.getmaxyx()
+    lines = ["Error", "", message, "", "Press any key to exit."]
+    start_y = max(0, max_y // 2 - len(lines) // 2)
+    for i, line in enumerate(lines):
+        y = start_y + i
+        if y >= max_y:
+            break
+        x = max(0, (max_x - len(line)) // 2)
+        try:
+            attr = curses.A_BOLD if i == 0 else curses.A_NORMAL
+            stdscr.addstr(y, x, line[:max_x - 1], attr)
+        except:
+            pass
+    stdscr.refresh()
+    stdscr.getch()
+
 def main(stdscr):
     curses.start_color()
     curses.use_default_colors()
@@ -188,9 +221,7 @@ def main(stdscr):
     results = run_search(query, current_limit)
     
     if isinstance(results, str):
-        stdscr.clear()
-        stdscr.addstr(0, 0, results)
-        stdscr.getch()
+        draw_error(stdscr, results)
         return
 
     selected_idx = 0
@@ -211,6 +242,8 @@ def main(stdscr):
                     fully_loaded = True
                 results = new_results
                 total = len(results)
+            elif isinstance(new_results, str):
+                fully_loaded = True  # stop retrying; keep existing results
             draw_list(stdscr, results, selected_idx, scroll_offset, query, total, is_loading_more=False)
         else:
             draw_list(stdscr, results, selected_idx, scroll_offset, query, total)

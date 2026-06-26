@@ -49,6 +49,17 @@ def clean_html_to_text(html_content: str) -> str:
     parser.feed(html_content)
     return parser.get_text()
 
+def _notmuch_stderr_to_msg(stderr: str) -> str:
+    if not stderr or not stderr.strip():
+        return "notmuch returned a non-zero exit status with no error output"
+    first_line = stderr.strip().splitlines()[0]
+    low = stderr.lower()
+    if "no database" in low or "database not found" in low:
+        return "notmuch database not found — run ./init.sh"
+    if "database needs upgrade" in low:
+        return "notmuch database needs upgrade — run: notmuch upgrade"
+    return f"notmuch error: {first_line}"
+
 def run_notmuch_json(msg_query: str) -> Any:
     try:
         result = subprocess.run(
@@ -56,8 +67,12 @@ def run_notmuch_json(msg_query: str) -> Any:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
         )
         return json.loads(result.stdout)
-    except:
-        return []
+    except subprocess.CalledProcessError as e:
+        return _notmuch_stderr_to_msg(e.stderr)
+    except FileNotFoundError:
+        return "notmuch not found — install it with: sudo apt install notmuch"
+    except Exception as e:
+        return f"Unexpected error loading message: {e}"
 
 def find_first_message(node: Any) -> Optional[Dict[str, Any]]:
     if isinstance(node, dict):
@@ -164,9 +179,10 @@ def view_mail(stdscr, thread_id: str):
     curses.curs_set(0)
 
     data = run_notmuch_json(thread_id)
-    message = find_first_message(data)
-    
-    if not message:
+    if isinstance(data, str):
+        full_content = [data]
+        attachments = []
+    elif not (message := find_first_message(data)):
         full_content = ["Error: Could not load message body."]
         attachments = []
     else:

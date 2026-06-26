@@ -69,13 +69,13 @@ You can run mbsync by itself to test the connection:
 mbsync -V gmail
 ```
 
-### 2. Install GMAIK
+### 2. Initialise the notmuch database
 
-Run the installation script to initialize the notmuch index for your local storage. The install.sh script auto populates values from ~/.mbsyncrc so be sure you have set that up first. 
+Run the init script to set up the notmuch index for your local storage. It auto-populates values from `~/.mbsyncrc`, so be sure you have set that up first.
 
 ```sh
 cd /path/to/gmaik
-./install.sh
+./init.sh
 ```
 
 ## Usage
