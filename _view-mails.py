@@ -9,6 +9,12 @@ import html
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    import html2text as _html2text
+    _HTML2TEXT_AVAILABLE = True
+except ImportError:
+    _HTML2TEXT_AVAILABLE = False
+
 # --- Configuration ---
 COLOR_PAIR_NORMAL = 1
 COLOR_PAIR_BAR = 2
@@ -21,20 +27,27 @@ class LayoutHTMLParser(HTMLParser):
             "p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6",
             "blockquote", "title", "table", "ul", "ol"
         }
-        self.ignore_tags = {"style", "script", "head", "meta", "link"}
-        self.current_tag = None
+        self.ignore_tags = {"style", "script", "head", "meta", "link", "noscript"}
+        self._ignore_depth = 0
 
     def handle_starttag(self, tag, attrs):
-        self.current_tag = tag
+        if tag in self.ignore_tags:
+            self._ignore_depth += 1
+        if self._ignore_depth:
+            return
         if tag in self.block_tags:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if tag in self.ignore_tags and self._ignore_depth > 0:
+            self._ignore_depth -= 1
+        if self._ignore_depth:
+            return
         if tag in self.block_tags:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if self.current_tag in self.ignore_tags:
+        if self._ignore_depth:
             return
         clean = data.replace('\u200c', '').replace('\u200d', '').replace('\ufeff', '').replace('\u00a0', ' ')
         clean = " ".join(clean.split())
@@ -42,9 +55,26 @@ class LayoutHTMLParser(HTMLParser):
             self.parts.append(clean)
 
     def get_text(self):
-        return "".join(self.parts)
+        # Join parts, inserting a space between adjacent text tokens so that
+        # inline elements (<span>, <b>, <a>) don't run their words together.
+        out = []
+        for part in self.parts:
+            if part == "\n":
+                out.append("\n")
+            elif out and out[-1] not in ("\n", " "):
+                out.append(" ")
+                out.append(part)
+            else:
+                out.append(part)
+        return "".join(out)
 
 def clean_html_to_text(html_content: str) -> str:
+    if _HTML2TEXT_AVAILABLE:
+        h = _html2text.HTML2Text()
+        h.ignore_links = True
+        h.ignore_images = True
+        h.body_width = 0  # reflow_text handles wrapping
+        return h.handle(html_content)
     parser = LayoutHTMLParser()
     parser.feed(html_content)
     return parser.get_text()
@@ -98,11 +128,12 @@ def get_part_content(part: Dict[str, Any], msg_query: str) -> str:
         try:
             res = subprocess.run(
                 ["notmuch", "show", "--format=raw", f"--part={part_id}", msg_query],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
             )
             if res.returncode == 0:
-                return res.stdout
-        except: pass
+                return res.stdout.decode("utf-8", errors="replace")
+        except Exception:
+            pass
     return ""
 
 def collect_body_and_attachments(parts: List[Dict[str, Any]], msg_query: str) -> Tuple[str, List[Dict[str, Any]]]:
@@ -138,12 +169,18 @@ def collect_body_and_attachments(parts: List[Dict[str, Any]], msg_query: str) ->
         if isinstance(p, dict):
             walk(p)
 
+    # Prefer plain text — it's always more readable in a terminal than parsed HTML.
+    # Only fall back to HTML if there's no usable plain text part.
+    if plain_content:
+        text = "\n".join(plain_content).strip()
+        if len(text) > 50:
+            return text, attachments
     if html_content:
-        full_html = "\n".join(html_content)
-        return clean_html_to_text(full_html), attachments
-    elif plain_content:
+        parsed = clean_html_to_text("\n".join(html_content))
+        if parsed.strip():
+            return parsed, attachments
+    if plain_content:
         return "\n".join(plain_content), attachments
-    
     return "[No readable text content found]", attachments
 
 def reflow_text(text: str, width: int) -> List[str]:
@@ -193,7 +230,9 @@ def view_mail(stdscr, thread_id: str):
         wrap_width = min(max_x - 4, 100)
         
         body_lines = reflow_text(raw_body, wrap_width)
-        
+        if not any(line.strip() for line in body_lines):
+            body_lines = ["[No readable text content — email may contain only images or attachments.]"]
+
         header_block = [
             f"From:    {headers.get('From', '???')}",
             f"Date:    {headers.get('Date', '???')}",
